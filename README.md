@@ -30,7 +30,7 @@ The full run uses **100,000 chunks, 1,024 dimensions, B = 1, 4, 16, 64 and K = 1
 
 The [saved T4 run](outputs/rag-walkthrough-20261202T064011946753Z.zip) contains **140 final trials, 20 matched top-k comparisons and 24 Nsight captures**. All four batches matched the CPU's ordered top ten. The largest absolute score error was **2.31×10⁻⁷**.
 
-Warp was the fastest custom scorer at B=1, Combined at B=4, and Tiling at B=16 and 64. At B=64, moving top-k to the GPU gave a **2.29× median paired speedup** on the same scorer and reduced the copied payload from **25.6 MB to 5.12 KB**. The [optimization report](optimization_report.md) explains the measurements, Roofline and lessons from the labs.
+Warp was the fastest custom scorer at B=1, Combined at B=4, and Tiling at B=16 and 64. At B=64, moving top-k to the GPU gave a **2.29× median paired speedup** on the same scorer and reduced the copied payload from **25.6 MB to 5.12 KB**. The [optimization report](outputs/optimization_report.md) explains the measurements, Roofline and lessons from the labs.
 
 | Archive files | What they show |
 |---|---|
