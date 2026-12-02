@@ -222,5 +222,4 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# output file
-outputs/*.zip
+*.DS_Store

@@ -2,54 +2,49 @@
 
 ## What we do
 
-We build and test a CUDA pipeline that finds the **10 highest scoring chunks for each query**. Each query and chunk is a normalized FP32 vector. The pipeline scores every chunk with a dot product, then returns the top 10 scores and chunk IDs.
+Find the ten highest-scoring chunks for each query. The pipeline scores all query–chunk pairs using dot products of normalized FP32 vectors, then returns the top scores and chunk IDs.
 
-| Version | How it scores | Where it picks the top 10 |
+| Version | Scoring | Top-k |
 |---|---|---|
-| V0 | One CPU thread | CPU |
-| V1 | One GPU thread per query-chunk pair | CPU |
-| V2 | One GPU warp per pair, with a shuffle reduction | CPU |
-| V3 | Shared memory tiles that let queries reuse chunk data | CPU |
-| V4 | Warp reduction with query tiling | CPU |
-| V5 | The same scoring kernel as V4 | GPU, in two steps |
-| cuBLAS | NVIDIA SGEMM, used as a library reference | CPU |
+| V0 | CPU sequential | CPU |
+| V1 | Naive CUDA, one thread per score | CPU |
+| V2.1 | One warp per score with shuffle reduction | CPU |
+| V2.2 | Shared-memory tiling | CPU |
+| V3 | Warp scoring with a smaller query tile | CPU |
+| V4 | Fastest measured custom scorer for each batch size | GPU, local selection then merge |
+| cuBLAS | FP32 SGEMM reference | CPU |
 
 ## Why we do it
 
-Scoring many queries against the same chunks gives the GPU a lot of independent work. We test whether reading nearby memory addresses in a warp and reusing data in shared memory make scoring faster as the batch grows.
+The notebook follows the bottleneck from CPU scoring to GPU memory access and data reuse. After selecting a scorer, it measures the cost of returning the full score matrix and selecting on the CPU. V4 keeps selection on the GPU and returns only the ten scores and IDs per query.
 
-We also measure the full retrieval time. A faster scoring kernel can leave a lot of time in copying scores back to the CPU and picking the best results. V5 picks the top scores for each partition, merges those results on the GPU, and sends only the final scores and IDs to the CPU.
+## Reproduce the results
 
-## How to reproduce the results
+1. Upload [gpu_term_project.ipynb](notebooks/gpu_term_project.ipynb) to Colab and select a **T4 GPU** runtime.
+2. Keep `QUICK_CHECK = False` and `RUN_PROFILE = True`. Choose **Runtime → Run all**.
+3. Save the ZIP downloaded by the final cell. Use `QUICK_CHECK = True` for a small smoke test or `RUN_PROFILE = False` if Nsight counters are unavailable.
 
-1. Upload [gpu_term_project.ipynb](notebooks/gpu_term_project.ipynb) to Google Colab.
-2. Select **Runtime -> Change runtime type -> T4 GPU**.
-3. Keep `QUICK_CHECK = False` and `RUN_PROFILE = True` in the first setup cell. Select **Runtime -> Run all**. The notebook generates its own inputs and builds the CUDA code. The full run takes several minutes.
-4. Save the ZIP offered by the last cell. For a quick check, set `QUICK_CHECK = True`. If Colab blocks access to GPU counters, set `RUN_PROFILE = False` to collect the benchmark and correctness results.
+The full run uses **100,000 chunks, 1,024 dimensions, B = 1, 4, 16, 64 and K = 10**. The focused benchmarks use B=1 and 16. The selection and final passes benchmark all four batches. Each full configuration has two warm-ups and five timed trials. Nsight profiles four scorers and both top-k kernels at every batch size.
 
-The full run uses **100,000 chunks, 1,024 dimensions, batch sizes 1/4/16/64, and top-10 results**. The seed is 393. Each of the 28 configurations has 2 warm-up runs and 5 timed trials. GPU scoring time covers the kernel. Retrieval time also covers data transfers and selection, starting with query vectors ready on the host.
+## Results
 
-The [saved T4 results ZIP](outputs/rag-full-20261128T101110084185Z.zip) contains:
+The [saved T4 run](outputs/rag-walkthrough-20261202T064011946753Z.zip) contains **140 final trials, 20 matched top-k comparisons and 24 Nsight captures**. All four batches matched the CPU's ordered top ten. The largest absolute score error was **2.31×10⁻⁷**.
 
-| File in the ZIP | What to look for |
+Warp was the fastest custom scorer at B=1, Combined at B=4, and Tiling at B=16 and 64. At B=64, moving top-k to the GPU gave a **2.29× median paired speedup** on the same scorer and reduced the copied payload from **25.6 MB to 5.12 KB**. The [optimization report](optimization_report.md) explains the measurements, Roofline and lessons from the labs.
+
+| Archive files | What they show |
 |---|---|
-| `results/summary.csv` and `results/runtime.png` | Median times and plots |
-| `results/all_trials.csv` | All 140 timed trials |
-| `results/correctness.csv` and `results/agreement.csv` | Score checks and top-10 agreement with the CPU |
-| `results/v4_vs_v5.csv` | Selection time, bytes copied, and total retrieval time |
-| `results/profiles/` and `results/environment.json` | Nsight Compute results and run settings |
+| `results/scoring_summary.csv`, `results/scoring_policy.json` | Scorer medians and policy |
+| `results/final/all_trials.csv`, `results/summary.csv` | Final timings, throughput and speedup |
+| `results/paired_topk_trials.csv`, `results/final/agreement.csv` | Matched selection trials and correctness |
+| `results/all_batch_profiles.csv`, `results/profile_status.json` | Kernel counters and capture status |
+| `results/runtime.png`, `results/retrieval_breakdown.png`, `results/all_batch_roofline.png` | Final results figures |
 
-## What we found
-
-All GPU versions matched the CPU's ordered top 10 for every query tested. In the saved T4 run, V2 was the fastest custom scorer at batch 1. At batch 64, V3 was faster than V4 (**14.90 ms vs. 32.92 ms**), consistent with V3 reusing each chunk across more queries per tile.
-
-At batch 64, V5 reduced median retrieval time from **56.52 ms to 33.90 ms** compared with V4, a **1.67x paired speedup**. The bytes copied back fell from **25.6 MB to 5.12 KB** per batch. V4 and V5 share the same scoring kernel, so this comparison shows the gain from moving selection to the GPU and copying fewer results.
-
-These results cover retrieval speed and correctness on synthetic vectors. They do not measure search quality on real documents or the time spent creating embeddings and generating answers.
+The measurements cover exact retrieval from synthetic vectors with the GPU corpus already resident.
 
 ## Contributors
 
 | Contributor | Responsibilities |
 |---|---|
-| **66070501043 - Phoorin Chinphaud** | CUDA scoring (V1–V4), cuBLAS, profiling, and analysis |
-| **66070501038 - Phanthach Jiamjaruschot** | Test data, CPU baseline (V0), GPU top-k (V5), validation, and Colab benchmarks |
+| **66070501043 - Phoorin Chinphuad** | CUDA scoring, cuBLAS, profiling and analysis |
+| **66070501038 - Phanthach Jiamjaruschot** | Test data, CPU baseline, GPU top-k, validation and Colab benchmarks |
